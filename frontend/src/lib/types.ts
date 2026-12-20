@@ -15,3 +15,4 @@ export type ChatRecord = {
   row_count: number | null; status: ChatStatus; error: string | null; created_at: string;
   summaries: SummaryRecord[];
 };
+export type ChatThread = { id: number; connection_id: number; title: string; created_at: string; updated_at: string };

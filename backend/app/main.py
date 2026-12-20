@@ -13,15 +13,15 @@ from .extractor import extract_metadata, render_metadata
 from .llm import clean_sql, fix_sql, generate_sql, summarize_result
 from .prompting import build_schema_context, history_block
 from .schemas import (
-    ChatResponse, ConnectRequest, ConnectResponse, ConnectionResponse, ExecuteRequest,
-    ExecuteResponse, ExtractRequest, ExtractResponse, GenerateSQLRequest, GenerateSQLResponse,
+    ChatResponse, ConnectRequest, ConnectResponse, ConnectionResponse, CreateThreadRequest, DeleteChatRequest, DeleteThreadRequest, ExecuteRequest,
+    ExecuteResponse, ExtractRequest, ExtractResponse, GenerateSQLRequest, GenerateSQLResponse, ThreadResponse,
     SummarizeRequest, SummarizeResponse,
 )
 from .sessions import Session, create_session, get_session, make_engine
 from .sql_guard import GuardError, is_select_statement
 from .storage import (
-    chats_with_summaries, clear_schema_cache, create_chat, create_summary, executed_history, get_chat, get_connection,
-    get_schema_cache, has_metadata, init_db, list_connections, mark_chat_error, mark_chat_executed,
+    chats_with_summaries, clear_schema_cache, create_chat, create_summary, create_thread, delete_chat, delete_thread, executed_history, get_chat, get_connection,
+    get_schema_cache, get_thread, has_metadata, init_db, list_connections, list_threads, mark_chat_error, mark_chat_executed,
     save_schema_cache, upsert_connection, utc_now,
 )
 
@@ -53,8 +53,19 @@ def _chat_for_session(chat_id: int, session: Session) -> dict[str, Any]:
     return chat
 
 
+def _thread_for_session(thread_id: int, session: Session) -> dict[str, Any]:
+    thread = get_thread(thread_id)
+    if thread is None or thread["connection_id"] != session.connection_id:
+        raise HTTPException(404, "Chat not found.")
+    return thread
+
+
 def _changes_schema(sql: str) -> bool:
     return sql.lstrip().lower().startswith(("create", "alter", "truncate", "drop", "rename"))
+
+
+def _statement_name(sql: str) -> str:
+    return sql.lstrip().split(maxsplit=1)[0].upper()
 
 
 def _statistics(columns: list[str], rows: list[list[Any]]) -> tuple[str, str]:
@@ -117,6 +128,7 @@ def extract(request: ExtractRequest) -> dict[str, Any]:
 @app.post("/generate-sql", response_model=GenerateSQLResponse)
 def generate(request: GenerateSQLRequest) -> dict[str, Any]:
     session = _session_or_401(request.session_id)
+    _thread_for_session(request.thread_id, session)
     cache = get_schema_cache(session.connection_id)
     if cache is None:
         raise HTTPException(400, "Run /extract first.")
@@ -124,7 +136,7 @@ def generate(request: GenerateSQLRequest) -> dict[str, Any]:
     schema_context = build_schema_context(metadata, cache["metadata_text"], request.question)
     history = history_block(executed_history(session.connection_id, settings.history_pairs))
     sql = clean_sql(generate_sql(schema_context, history, request.question))
-    chat_id = create_chat(session.connection_id, request.question, sql)
+    chat_id = create_chat(session.connection_id, request.thread_id, request.question, sql)
     return {"chat_id": chat_id, "sql": sql}
 
 
@@ -167,6 +179,45 @@ def execute(request: ExecuteRequest) -> dict[str, Any]:
     }
 
 
+@app.delete("/chats/{chat_id}")
+def remove_chat(chat_id: int, request: DeleteChatRequest) -> dict[str, bool]:
+    session = _session_or_401(request.session_id)
+    _chat_for_session(chat_id, session)
+    delete_chat(chat_id)
+    return {"deleted": True}
+
+
+@app.post("/connections/{connection_id}/threads", response_model=ThreadResponse)
+def start_thread(connection_id: int, request: CreateThreadRequest) -> dict[str, Any]:
+    session = _session_or_401(request.session_id)
+    if session.connection_id != connection_id:
+        raise HTTPException(404, "Connection not found.")
+    return create_thread(connection_id)
+
+
+@app.get("/connections/{connection_id}/threads", response_model=list[ThreadResponse])
+def connection_threads(connection_id: int) -> list[dict[str, Any]]:
+    if get_connection(connection_id) is None:
+        raise HTTPException(404, "Connection not found.")
+    return list_threads(connection_id)
+
+
+@app.delete("/threads/{thread_id}")
+def remove_thread(thread_id: int, request: DeleteThreadRequest) -> dict[str, bool]:
+    session = _session_or_401(request.session_id)
+    _thread_for_session(thread_id, session)
+    delete_thread(thread_id)
+    return {"deleted": True}
+
+
+@app.get("/threads/{thread_id}/chats", response_model=list[ChatResponse])
+def thread_chats(thread_id: int) -> list[dict[str, Any]]:
+    thread = get_thread(thread_id)
+    if thread is None:
+        raise HTTPException(404, "Chat not found.")
+    return chats_with_summaries(thread["connection_id"], thread_id)
+
+
 @app.post("/summarize", response_model=SummarizeResponse)
 def summarize(request: SummarizeRequest) -> dict[str, Any]:
     session = _session_or_401(request.session_id)
@@ -175,7 +226,18 @@ def summarize(request: SummarizeRequest) -> dict[str, Any]:
         raise HTTPException(400, "Execute the query first.")
     try:
         if not is_select_statement(chat["executed_sql"]):
-            raise HTTPException(400, "Only SELECT query results can be summarized.")
+            affected_rows = chat["row_count"] or 0
+            text_result = (
+                f"The {_statement_name(chat['executed_sql'])} statement completed successfully. "
+                f"{affected_rows} row{' was' if affected_rows == 1 else 's were'} affected."
+            )
+            if request.mode == "analysis":
+                text_result += " This operation does not return a result set to chart."
+            summary_id = create_summary(chat["id"], request.mode, text_result)
+            return {
+                "summary_id": summary_id, "mode": request.mode, "text": text_result,
+                "rows_analyzed": 0, "truncated": False,
+            }
     except GuardError as exc:
         raise HTTPException(400, str(exc)) from exc
     try:
@@ -194,7 +256,11 @@ def summarize(request: SummarizeRequest) -> dict[str, Any]:
         stats_block, min(len(rows), settings.summary_sample_rows), sample_csv,
     )
     summary_id = create_summary(chat["id"], request.mode, text_result)
-    return {"summary_id": summary_id, "mode": request.mode, "text": text_result, "rows_analyzed": len(rows), "truncated": truncated}
+    basic_summary = f"The query returned {len(rows)} row{'s' if len(rows) != 1 else ''}."
+    return {
+        "summary_id": summary_id, "mode": request.mode,
+        "text": f"{basic_summary}\n\n{text_result}", "rows_analyzed": len(rows), "truncated": truncated,
+    }
 
 
 @app.get("/connections/{connection_id}/chats", response_model=list[ChatResponse])
