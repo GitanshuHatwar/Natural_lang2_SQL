@@ -57,6 +57,10 @@ def _changes_schema(sql: str) -> bool:
     return sql.lstrip().lower().startswith(("create", "alter", "truncate", "drop", "rename"))
 
 
+def _statement_name(sql: str) -> str:
+    return sql.lstrip().split(maxsplit=1)[0].upper()
+
+
 def _statistics(columns: list[str], rows: list[list[Any]]) -> tuple[str, str]:
     frame = pd.DataFrame(rows, columns=columns)
     lines = [f"Total rows analyzed: {len(frame)}"]
@@ -175,7 +179,18 @@ def summarize(request: SummarizeRequest) -> dict[str, Any]:
         raise HTTPException(400, "Execute the query first.")
     try:
         if not is_select_statement(chat["executed_sql"]):
-            raise HTTPException(400, "Only SELECT query results can be summarized.")
+            affected_rows = chat["row_count"] or 0
+            text_result = (
+                f"The {_statement_name(chat['executed_sql'])} statement completed successfully. "
+                f"{affected_rows} row{' was' if affected_rows == 1 else 's were'} affected."
+            )
+            if request.mode == "analysis":
+                text_result += " This operation does not return a result set to chart."
+            summary_id = create_summary(chat["id"], request.mode, text_result)
+            return {
+                "summary_id": summary_id, "mode": request.mode, "text": text_result,
+                "rows_analyzed": 0, "truncated": False,
+            }
     except GuardError as exc:
         raise HTTPException(400, str(exc)) from exc
     try:
@@ -194,7 +209,11 @@ def summarize(request: SummarizeRequest) -> dict[str, Any]:
         stats_block, min(len(rows), settings.summary_sample_rows), sample_csv,
     )
     summary_id = create_summary(chat["id"], request.mode, text_result)
-    return {"summary_id": summary_id, "mode": request.mode, "text": text_result, "rows_analyzed": len(rows), "truncated": truncated}
+    basic_summary = f"The query returned {len(rows)} row{'s' if len(rows) != 1 else ''}."
+    return {
+        "summary_id": summary_id, "mode": request.mode,
+        "text": f"{basic_summary}\n\n{text_result}", "rows_analyzed": len(rows), "truncated": truncated,
+    }
 
 
 @app.get("/connections/{connection_id}/chats", response_model=list[ChatResponse])

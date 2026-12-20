@@ -5,11 +5,12 @@ import { generateSql, execute, listChats, summarize } from "../lib/api";
 import type { ChatRecord, SummaryMode } from "../lib/types";
 import { useSession, useSessionErrorHandler } from "../lib/session";
 import { ChatTurn, type Turn } from "../components/ChatTurn";
+import { ChatSidebar } from "../components/ChatSidebar";
 import { Alert, Button, Spinner } from "../components/ui";
 
 function message(error: unknown): string { return error instanceof Error ? error.message : "Something went wrong."; }
 function fromRecord(record: ChatRecord): Turn {
-  return { chatId: record.id, question: record.question, createdAt: record.created_at, sql: record.executed_sql ?? record.generated_sql, executedSql: record.executed_sql, status: record.status, error: record.error, rowCount: record.row_count, result: null, summaries: record.summaries, running: false, summarizing: null, notice: null, confirmation: null };
+  return { chatId: record.id, question: record.question, createdAt: record.created_at, sql: record.executed_sql ?? record.generated_sql, executedSql: record.executed_sql, status: record.status, error: record.error, rowCount: record.row_count, result: null, summaries: record.summaries, running: false, summarizing: null, notice: null, confirmation: null, analysisOpen: false };
 }
 
 function warningFor(sql: string): string | null {
@@ -30,6 +31,7 @@ export function Chat(): JSX.Element | null {
   const [error, setError] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
   const [generating, setGenerating] = useState(false);
+  const [activeChatId, setActiveChatId] = useState<number | null>(null);
   const feed = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const stickToBottom = useRef(true);
@@ -43,11 +45,11 @@ export function Chat(): JSX.Element | null {
   const resizeComposer = (): void => { const element = composer.current; if (!element) return; element.style.height = "auto"; element.style.height = `${Math.min(element.scrollHeight, 144)}px`; };
   const ask = async (): Promise<void> => {
     const text = question.trim(); if (!text || generating) return;
-    const temporaryId = -Date.now(); const pending: Turn = { chatId: temporaryId, question: text, createdAt: new Date().toISOString(), sql: "", executedSql: null, status: "generated", error: null, rowCount: null, result: null, summaries: [], running: false, summarizing: null, notice: "Generating SQL…", confirmation: null };
+    const temporaryId = -Date.now(); const pending: Turn = { chatId: temporaryId, question: text, createdAt: new Date().toISOString(), sql: "", executedSql: null, status: "generated", error: null, rowCount: null, result: null, summaries: [], running: false, summarizing: null, notice: "Generating SQL…", confirmation: null, analysisOpen: false };
     setTurns((current) => [...current, pending]); setQuestion(""); setGenerating(true);
     try {
       const response = await generateSql(session.sessionId, text);
-      setTurns((current) => current.map((turn) => turn.chatId === temporaryId ? { ...turn, chatId: response.chat_id, sql: response.sql, notice: null } : turn));
+      setTurns((current) => current.map((turn) => turn.chatId === temporaryId ? { ...turn, chatId: response.chat_id, sql: response.sql, notice: null } : turn)); setActiveChatId(response.chat_id);
     } catch (caught) {
       setTurns((current) => current.filter((turn) => turn.chatId !== temporaryId)); setQuestion(text);
       if (!handleSessionError(caught)) setError(message(caught));
@@ -83,7 +85,8 @@ export function Chat(): JSX.Element | null {
       updateTurn(chatId, (turn) => ({ ...turn, summarizing: null, notice: message(caught) }));
     }
   };
-  return <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-4xl flex-col px-4"><div ref={feed} onScroll={(event) => { const element = event.currentTarget; stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 64; }} className="flex-1 space-y-5 overflow-y-auto py-6">
-    {loading ? <div className="py-16 text-center"><Spinner label="Loading chat history…" /></div> : error ? <div className="space-y-3"><Alert>{error}</Alert><Button variant="secondary" onClick={() => void load()}>Retry</Button></div> : turns.length === 0 ? <p className="py-16 text-center text-muted">No questions yet. Ask something about <strong>{session.database}</strong>.</p> : turns.map((turn) => <ChatTurn key={turn.chatId} turn={turn} onRun={(id, sql, confirmed) => void run(id, sql, confirmed)} onSummarize={(id, mode) => void requestSummary(id, mode)} onSqlChange={(id, sql) => updateTurn(id, (turn) => ({ ...turn, sql, confirmation: null }))} onDismissWarning={(id) => updateTurn(id, (turn) => ({ ...turn, confirmation: null }))} />)}
-  </div><div className="sticky bottom-0 border-t border-border bg-bg py-3"><form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); void ask(); }}><textarea ref={composer} value={question} rows={1} placeholder="Ask a question about your data…" onChange={(event) => { setQuestion(event.target.value); resizeComposer(); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void ask(); } }} className="max-h-36 min-h-9 flex-1 overflow-auto rounded-md border border-border bg-surface-2 px-3 py-2 outline-none placeholder:text-dim focus:border-accent focus:ring-1 focus:ring-accent" /><Button type="submit" loading={generating} disabled={!question.trim()}><ArrowUp className="size-3.5" />Generate SQL</Button></form>{error && !loading && <Alert className="mt-2">{error}</Alert>}</div></div>;
+  const selectChat = (chatId: number): void => { setActiveChatId(chatId); document.getElementById(`chat-${chatId}`)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  return <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-7xl flex-col px-4 lg:flex-row lg:gap-5"><ChatSidebar turns={turns} activeId={activeChatId} onSelect={selectChat} /><div className="flex min-w-0 flex-1 flex-col"><div ref={feed} onScroll={(event) => { const element = event.currentTarget; stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 64; }} className="flex-1 space-y-5 overflow-y-auto py-6">
+    {loading ? <div className="py-16 text-center"><Spinner label="Loading chat history…" /></div> : error ? <div className="space-y-3"><Alert>{error}</Alert><Button variant="secondary" onClick={() => void load()}>Retry</Button></div> : turns.length === 0 ? <p className="py-16 text-center text-muted">No questions yet. Ask something about <strong>{session.database}</strong>.</p> : turns.map((turn) => <div id={`chat-${turn.chatId}`} key={turn.chatId}><ChatTurn turn={turn} onRun={(id, sql, confirmed) => void run(id, sql, confirmed)} onSummarize={(id, mode) => void requestSummary(id, mode)} onSqlChange={(id, sql) => updateTurn(id, (turn) => ({ ...turn, sql, confirmation: null }))} onDismissWarning={(id) => updateTurn(id, (turn) => ({ ...turn, confirmation: null }))} onToggleAnalysis={(id) => updateTurn(id, (turn) => ({ ...turn, analysisOpen: !turn.analysisOpen }))} /></div>)}
+  </div><div className="sticky bottom-0 border-t border-border bg-bg py-3"><form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); void ask(); }}><textarea ref={composer} value={question} rows={1} placeholder="Ask a question about your data…" onChange={(event) => { setQuestion(event.target.value); resizeComposer(); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void ask(); } }} className="max-h-36 min-h-9 flex-1 overflow-auto rounded-md border border-border bg-surface-2 px-3 py-2 outline-none placeholder:text-dim focus:border-accent focus:ring-1 focus:ring-accent" /><Button type="submit" loading={generating} disabled={!question.trim()}><ArrowUp className="size-3.5" />Generate SQL</Button></form>{error && !loading && <Alert className="mt-2">{error}</Alert>}</div></div></div>;
 }
