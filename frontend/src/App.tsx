@@ -11,7 +11,7 @@ function GuardedChat(): JSX.Element {
 }
 
 function Application(): JSX.Element {
-  return <SessionProvider><Layout><Routes><Route path="/" element={<Landing />} /><Route path="/connect" element={<Connect />} /><Route path="/chat" element={<GuardedChat />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes></Layout></SessionProvider>;
+  return <SessionProvider><Layout><Routes><Route path="/" element={<Landing />} /><Route path="/connect" element={<Connect />} /><Route path="/chat" element={<GuardedChat />} /><Route path="/chat/:threadId" element={<GuardedChat />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes></Layout></SessionProvider>;
 }
 
 export function App(): JSX.Element { return <BrowserRouter><Application /></BrowserRouter>; }

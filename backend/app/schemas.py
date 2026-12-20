@@ -39,6 +39,7 @@ class ExtractResponse(BaseModel):
 
 class GenerateSQLRequest(BaseModel):
     session_id: str
+    thread_id: int
     question: str
 
 
@@ -47,10 +48,30 @@ class GenerateSQLResponse(BaseModel):
     sql: str
 
 
+class CreateThreadRequest(BaseModel):
+    session_id: str
+
+
+class ThreadResponse(BaseModel):
+    id: int
+    connection_id: int
+    title: str
+    created_at: str
+    updated_at: str
+
+
+class DeleteThreadRequest(BaseModel):
+    session_id: str
+
+
 class ExecuteRequest(BaseModel):
     session_id: str
     chat_id: int
     sql: str
+
+
+class DeleteChatRequest(BaseModel):
+    session_id: str
 
 
 class ExecuteResponse(BaseModel):

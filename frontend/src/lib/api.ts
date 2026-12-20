@@ -1,4 +1,4 @@
-import type { ChatRecord, ConnectRequest, ConnectResponse, ConnectionSummary, ExecuteResponse, ExtractResponse, GenerateSqlResponse, SummarizeResponse, SummaryMode } from "./types";
+import type { ChatRecord, ChatThread, ConnectRequest, ConnectResponse, ConnectionSummary, ExecuteResponse, ExtractResponse, GenerateSqlResponse, SummarizeResponse, SummaryMode } from "./types";
 
 declare global {
   interface ImportMetaEnv { readonly VITE_API_BASE_URL?: string; }
@@ -43,7 +43,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const connect = (body: ConnectRequest): Promise<ConnectResponse> => request("/connect", { method: "POST", body: JSON.stringify(body) });
 export const listConnections = (): Promise<ConnectionSummary[]> => request("/connections");
 export const extract = (sessionId: string): Promise<ExtractResponse> => request("/extract", { method: "POST", body: JSON.stringify({ session_id: sessionId }) });
-export const generateSql = (sessionId: string, question: string): Promise<GenerateSqlResponse> => request("/generate-sql", { method: "POST", body: JSON.stringify({ session_id: sessionId, question }) });
+export const generateSql = (sessionId: string, threadId: number, question: string): Promise<GenerateSqlResponse> => request("/generate-sql", { method: "POST", body: JSON.stringify({ session_id: sessionId, thread_id: threadId, question }) });
 export const execute = (sessionId: string, chatId: number, sql: string): Promise<ExecuteResponse> => request("/execute", { method: "POST", body: JSON.stringify({ session_id: sessionId, chat_id: chatId, sql }) });
+export const deleteChat = (sessionId: string, chatId: number): Promise<{ deleted: boolean }> => request(`/chats/${chatId}`, { method: "DELETE", body: JSON.stringify({ session_id: sessionId }) });
 export const summarize = (sessionId: string, chatId: number, mode: SummaryMode): Promise<SummarizeResponse> => request("/summarize", { method: "POST", body: JSON.stringify({ session_id: sessionId, chat_id: chatId, mode }) });
 export const listChats = (connectionId: number): Promise<ChatRecord[]> => request(`/connections/${connectionId}/chats`);
+export const createThread = (sessionId: string, connectionId: number): Promise<ChatThread> => request(`/connections/${connectionId}/threads`, { method: "POST", body: JSON.stringify({ session_id: sessionId }) });
+export const listThreads = (connectionId: number): Promise<ChatThread[]> => request(`/connections/${connectionId}/threads`);
+export const listThreadChats = (threadId: number): Promise<ChatRecord[]> => request(`/threads/${threadId}/chats`);
+export const deleteThread = (sessionId: string, threadId: number): Promise<{ deleted: boolean }> => request(`/threads/${threadId}`, { method: "DELETE", body: JSON.stringify({ session_id: sessionId }) });
